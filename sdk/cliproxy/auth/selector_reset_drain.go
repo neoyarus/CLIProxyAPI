@@ -28,9 +28,13 @@ import (
 // Reset times come from the passive quota snapshot (Auth.Quota.Signals) that
 // Codex (x-codex-primary/secondary-*) and Claude
 // (anthropic-ratelimit-unified-5h/7d-*) responses already populate. Because the
-// snapshot is passive, a credential that has never been observed is picked once
-// so its reset time becomes known; afterwards a credential without quota data
-// ranks behind every credential with a known reset. Credentials whose snapshot
+// snapshot is passive, a credential without usable windows is picked once so its
+// reset time becomes known; otherwise a credential without quota data ranks
+// behind every credential with a known reset. That probe repeats once the
+// snapshot and the last probe are both older than resetDrainReprobeInterval:
+// a response that carries no window headers (such as Claude's credits_required
+// 429) replaces the snapshot, and without a new probe that credential would
+// never be picked again while others have data. Credentials whose snapshot
 // shows a window at 100% usage rank last so a fresh cooldown is not needed to
 // route around them.
 //
@@ -46,8 +50,9 @@ type ResetDrainSelector struct {
 	// Paced enables the pace split described above.
 	Paced bool
 
-	mu     sync.Mutex
-	probed map[string]struct{}
+	mu sync.Mutex
+	// probed records when each credential was last picked as a probe.
+	probed map[string]time.Time
 	// now overrides the clock in tests.
 	now func() time.Time
 }
@@ -57,6 +62,9 @@ const (
 	// maxResetDrainProbedEntries bounds the probe ledger so credentials that are
 	// removed permanently cannot leak entries.
 	maxResetDrainProbedEntries = 4096
+	// resetDrainReprobeInterval is how old both the snapshot and the last probe
+	// must be before a credential without usable windows is probed again.
+	resetDrainReprobeInterval = time.Hour
 )
 
 const (
@@ -79,7 +87,7 @@ func (s *ResetDrainSelector) Pick(ctx context.Context, provider, model string, o
 	}
 	available = preferCodexWebsocketAuths(ctx, provider, available)
 	if len(available) == 1 {
-		s.markProbed(available[0])
+		s.markProbed(available[0], now)
 		return available[0], nil
 	}
 
@@ -101,25 +109,36 @@ func (s *ResetDrainSelector) Pick(ctx context.Context, provider, model string, o
 		return nil, &Error{Code: "auth_not_found", Message: "no auth available"}
 	}
 	if bestRank.tier == resetDrainTierProbe {
-		s.markProbedLocked(best.ID)
+		s.markProbedLocked(best.ID, now)
 	}
 	return best, nil
 }
 
-func (s *ResetDrainSelector) markProbed(auth *Auth) {
+func (s *ResetDrainSelector) markProbed(auth *Auth, now time.Time) {
 	if auth == nil {
 		return
 	}
 	s.mu.Lock()
-	s.markProbedLocked(auth.ID)
+	s.markProbedLocked(auth.ID, now)
 	s.mu.Unlock()
 }
 
-func (s *ResetDrainSelector) markProbedLocked(authID string) {
+func (s *ResetDrainSelector) markProbedLocked(authID string, now time.Time) {
 	if s.probed == nil || len(s.probed) >= maxResetDrainProbedEntries {
-		s.probed = make(map[string]struct{})
+		s.probed = make(map[string]time.Time)
 	}
-	s.probed[authID] = struct{}{}
+	s.probed[authID] = now
+}
+
+// probeDueLocked reports whether a credential without usable windows should be
+// picked as a probe: it has never been observed or probed, or both its snapshot
+// and its last probe are at least resetDrainReprobeInterval old.
+func (s *ResetDrainSelector) probeDueLocked(auth *Auth, now time.Time) bool {
+	last := auth.Quota.ObservedAt
+	if probedAt, ok := s.probed[auth.ID]; ok && probedAt.After(last) {
+		last = probedAt
+	}
+	return last.IsZero() || now.Sub(last) >= resetDrainReprobeInterval
 }
 
 type resetDrainRank struct {
@@ -166,7 +185,7 @@ func (s *ResetDrainSelector) rankLocked(auth *Auth, now time.Time) resetDrainRan
 	windows := usageWindowsFromQuota(auth.Quota, now)
 	if len(windows) == 0 {
 		rank.tier = resetDrainTierUnknown
-		if _, probed := s.probed[auth.ID]; !probed && auth.Quota.ObservedAt.IsZero() {
+		if s.probeDueLocked(auth, now) {
 			rank.tier = resetDrainTierProbe
 		}
 		return rank
