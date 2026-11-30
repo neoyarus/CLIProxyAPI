@@ -64,7 +64,7 @@ const (
 	maxResetDrainProbedEntries = 4096
 	// resetDrainReprobeInterval is how old both the snapshot and the last probe
 	// must be before a credential without usable windows is probed again.
-	resetDrainReprobeInterval = time.Hour
+	resetDrainReprobeInterval = 10 * time.Minute
 )
 
 const (
