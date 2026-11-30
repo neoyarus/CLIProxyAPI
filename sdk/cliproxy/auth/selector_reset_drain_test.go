@@ -122,11 +122,62 @@ func TestResetDrainSelector_ProbesUnobservedCredentialOnce(t *testing.T) {
 	}
 }
 
+// billingOnlyClaudeAuth mimics a Claude credential whose last response was a
+// credits_required 429: the snapshot carries billing headers but no 5h/7d window.
+func billingOnlyClaudeAuth(id string, observedAt time.Time) *Auth {
+	return &Auth{
+		ID: id,
+		Quota: QuotaState{
+			ObservedAt: observedAt,
+			Signals: map[string]string{
+				"Anthropic-Ratelimit-Unified-Credits-Can-Purchase":    "false",
+				"Anthropic-Ratelimit-Unified-Overage-Disabled-Reason": "out_of_credits",
+				"Anthropic-Ratelimit-Unified-Reset":                   unixString(observedAt.Add(8 * 24 * time.Hour)),
+			},
+		},
+	}
+}
+
+func TestResetDrainSelector_ReprobesStaleSnapshotWithoutWindows(t *testing.T) {
+	t.Parallel()
+
+	now := resetDrainTestNow
+	selector := &ResetDrainSelector{now: func() time.Time { return now }}
+	known := codexAuth("known", 0, time.Hour, 0, 24*time.Hour)
+	stale := billingOnlyClaudeAuth("stale", resetDrainTestNow.Add(-7*24*time.Hour))
+
+	if got := pickResetDrain(t, selector, known, stale); got != "stale" {
+		t.Fatalf("first Pick() = %q, want stale (probe)", got)
+	}
+	// The probe did not bring windows back (for example, the request failed),
+	// so the credential waits a full interval before it is probed again.
+	now = resetDrainTestNow.Add(resetDrainReprobeInterval - time.Minute)
+	if got := pickResetDrain(t, selector, known, stale); got != "known" {
+		t.Fatalf("Pick() before interval = %q, want known", got)
+	}
+	now = resetDrainTestNow.Add(resetDrainReprobeInterval)
+	if got := pickResetDrain(t, selector, known, stale); got != "stale" {
+		t.Fatalf("Pick() after interval = %q, want stale (re-probe)", got)
+	}
+}
+
+func TestResetDrainSelector_FreshSnapshotWithoutWindowsWaitsForInterval(t *testing.T) {
+	t.Parallel()
+
+	selector := newResetDrainTestSelector()
+	known := codexAuth("known", 0, time.Hour, 0, 24*time.Hour)
+	fresh := billingOnlyClaudeAuth("fresh", resetDrainTestNow.Add(-time.Minute))
+
+	if got := pickResetDrain(t, selector, known, fresh); got != "known" {
+		t.Fatalf("Pick() = %q, want known while the snapshot is fresh", got)
+	}
+}
+
 func TestResetDrainSelector_SaturatedRanksLast(t *testing.T) {
 	t.Parallel()
 
 	selector := newResetDrainTestSelector()
-	selector.markProbedLocked("no-data")
+	selector.markProbedLocked("no-data", resetDrainTestNow)
 	saturated := codexAuth("saturated", 100, time.Hour, 40, 12*time.Hour)
 	noData := &Auth{ID: "no-data"}
 	healthy := codexAuth("healthy", 0, time.Hour, 0, 6*24*time.Hour)
