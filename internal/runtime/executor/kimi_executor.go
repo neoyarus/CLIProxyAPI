@@ -866,8 +866,8 @@ func (e *KimiExecutor) executeResponsesStream(ctx context.Context, auth *cliprox
 		emitTranslatedLine := func(line []byte) bool {
 			trimmedLine := bytes.TrimSpace(line)
 			isBlankLine := len(trimmedLine) == 0
-			// The apply_patch bridge can emit complete frames as well as scanner lines.
-			frameBoundary := isBlankLine || bytes.HasSuffix(line, []byte("\n\n"))
+			// Expanded apply_patch SSE frames carry their own trailing blank line inside the data chunk.
+			endsFrame := !isBlankLine && (bytes.HasSuffix(line, []byte("\n\n")) || bytes.HasSuffix(line, []byte("\r\n\r\n")))
 			isTerminalFrame := false
 			isFailureFrame := false
 			var failErr statusErr
@@ -897,14 +897,18 @@ func (e *KimiExecutor) executeResponsesStream(ctx context.Context, auth *cliprox
 				select {
 				case out <- cliproxyexecutor.StreamChunk{Payload: chunkPayload}:
 					if isTerminalFrame {
-						pendingTerminalFrame = true
+						if endsFrame {
+							terminalDelivered = true
+							pendingTerminalFrame = false
+						} else {
+							pendingTerminalFrame = true
+						}
 						pendingFailureFrame = false
 						terminalFailureErr = nil
 					} else if isFailureFrame {
-						pendingFailureFrame = true
+						pendingFailureFrame = !endsFrame
 						terminalFailureErr = failErr
-					}
-					if frameBoundary {
+					} else if isBlankLine || endsFrame {
 						if pendingTerminalFrame {
 							terminalDelivered = true
 							pendingTerminalFrame = false
@@ -913,6 +917,8 @@ func (e *KimiExecutor) executeResponsesStream(ctx context.Context, auth *cliprox
 						} else if len(frameData) == 0 && openAICompatErrorEvent(frameEvent) && terminalFailureErr == nil {
 							terminalFailureErr = statusErr{code: http.StatusBadGateway, msg: "upstream error event ended without data"}
 						}
+					}
+					if isBlankLine || endsFrame {
 						frameEvent = ""
 						frameData = nil
 					}
@@ -941,11 +947,12 @@ func (e *KimiExecutor) executeResponsesStream(ctx context.Context, auth *cliprox
 				terminalFailureErr = nil
 			} else if isFailureFrame {
 				terminalFailureErr = failErr
-			}
-			if frameBoundary {
+			} else if isBlankLine || endsFrame {
 				if len(frameData) == 0 && openAICompatErrorEvent(frameEvent) && terminalFailureErr == nil {
 					terminalFailureErr = statusErr{code: http.StatusBadGateway, msg: "upstream error event ended without data"}
 				}
+			}
+			if isBlankLine || endsFrame {
 				frameEvent = ""
 				frameData = nil
 			}
