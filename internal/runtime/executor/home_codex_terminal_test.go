@@ -4,8 +4,11 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/MoeForge/moego/json"
 	"github.com/gorilla/websocket"
@@ -31,6 +34,8 @@ func (*terminalCodexHomeDispatcher) AbortAmbiguousDispatch() {}
 func TestHomeCodexTerminalStreamFailureUsesFreshDispatchOnNextRequest(t *testing.T) {
 	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
 	var connections atomic.Int32
+	allowTerminal := make(chan struct{})
+	releaseTerminal := sync.OnceFunc(func() { close(allowTerminal) })
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, errUpgrade := upgrader.Upgrade(w, r, nil)
 		if errUpgrade != nil {
@@ -43,6 +48,8 @@ func TestHomeCodexTerminalStreamFailureUsesFreshDispatchOnNextRequest(t *testing
 		}
 		if connections.Add(1) == 1 {
 			_ = conn.WriteJSON(map[string]any{"type": "response.created", "response": map[string]any{"id": "response-1"}})
+			// Exercise a terminal failure after the first response reaches the caller.
+			<-allowTerminal
 			_ = conn.WriteJSON(map[string]any{"type": "error", "status": http.StatusBadGateway, "error": map[string]any{"message": "terminal failure"}})
 		} else {
 			_ = conn.WriteJSON(map[string]any{"type": "response.completed", "response": map[string]any{"id": "response-2", "output": []any{}}})
@@ -54,6 +61,7 @@ func TestHomeCodexTerminalStreamFailureUsesFreshDispatchOnNextRequest(t *testing
 		}
 	}))
 	defer server.Close()
+	defer releaseTerminal()
 
 	dispatcher := &terminalCodexHomeDispatcher{auth: cliproxyauth.Auth{
 		ID:       "home-codex",
@@ -68,8 +76,11 @@ func TestHomeCodexTerminalStreamFailureUsesFreshDispatchOnNextRequest(t *testing
 	manager.SetConfig(&config.Config{Home: config.HomeConfig{Enabled: true}})
 	manager.PublishHomeDispatch(dispatcher, executionregistry.New(), 1)
 	manager.RegisterExecutor(NewCodexWebsocketsExecutor(&config.Config{}))
+	defer manager.CloseExecutionSession("terminal-home-session")
 
-	ctx := cliproxyexecutor.WithDownstreamWebsocket(context.Background())
+	testCtx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	ctx := cliproxyexecutor.WithDownstreamWebsocket(testCtx)
 	opts := cliproxyexecutor.Options{
 		Stream:         true,
 		SourceFormat:   sdktranslator.FormatOpenAIResponse,
@@ -84,14 +95,33 @@ func TestHomeCodexTerminalStreamFailureUsesFreshDispatchOnNextRequest(t *testing
 	if errFirst != nil {
 		t.Fatalf("first ExecuteStream() error = %v", errFirst)
 	}
-	for range first.Chunks {
+	if chunk, ok := <-first.Chunks; !ok || chunk.Err != nil || len(chunk.Payload) == 0 {
+		t.Fatalf("first chunk = %+v, open = %t, want the initial response event", chunk, ok)
+	}
+	releaseTerminal()
+	var terminalErr error
+	for chunk := range first.Chunks {
+		if chunk.Err != nil {
+			terminalErr = chunk.Err
+		}
+	}
+	if terminalErr == nil || !strings.Contains(terminalErr.Error(), "terminal failure") {
+		t.Fatalf("first stream error = %v, want the upstream terminal failure", terminalErr)
 	}
 
 	second, errSecond := manager.ExecuteStream(ctx, []string{"codex"}, request, opts)
 	if errSecond != nil {
 		t.Fatalf("second ExecuteStream() error = %v", errSecond)
 	}
-	for range second.Chunks {
+	var receivedResponse bool
+	for chunk := range second.Chunks {
+		if chunk.Err != nil {
+			t.Fatalf("second stream error = %v", chunk.Err)
+		}
+		receivedResponse = receivedResponse || len(chunk.Payload) > 0
+	}
+	if !receivedResponse {
+		t.Fatal("second stream did not deliver a response")
 	}
 	if got := dispatcher.calls.Load(); got != 2 {
 		t.Fatalf("Home RPOP calls = %d, want 2 after terminal failure", got)
@@ -99,6 +129,4 @@ func TestHomeCodexTerminalStreamFailureUsesFreshDispatchOnNextRequest(t *testing
 	if got := connections.Load(); got != 2 {
 		t.Fatalf("websocket connections = %d, want 2", got)
 	}
-
-	manager.CloseExecutionSession("terminal-home-session")
 }
