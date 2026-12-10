@@ -60,7 +60,7 @@ type codexWebsocketSession struct {
 	// recoverTransport (under connMu): the current turn belongs to a downstream websocket,
 	// so a transport loss ends the turn but not the downstream socket.
 	recoverTransport          bool
-	turnContext               context.Context // attempt context of the current downstream turn
+	turnContext               context.Context // attempt context of the current turn
 	conn                      *websocket.Conn
 	connCloser                *websocketConnectionCloser
 	wsURL                     string
@@ -1075,18 +1075,14 @@ func (e *CodexWebsocketsExecutor) readUpstreamLoop(sess *codexWebsocketSession, 
 }
 
 func (e *CodexWebsocketsExecutor) invalidateUpstreamConn(sess *codexWebsocketSession, conn *websocket.Conn, reason string, err error) {
-	e.invalidateUpstreamConnWithOptions(sess, conn, reason, err, true, false)
+	e.invalidateUpstreamConnWithNotify(sess, conn, reason, err, true)
 }
 
 func (e *CodexWebsocketsExecutor) invalidateUpstreamConnWithoutDisconnectNotify(sess *codexWebsocketSession, conn *websocket.Conn, reason string, err error) {
-	e.invalidateUpstreamConnWithOptions(sess, conn, reason, err, false, false)
+	e.invalidateUpstreamConnWithNotify(sess, conn, reason, err, false)
 }
 
-func (e *CodexWebsocketsExecutor) invalidateUpstreamConnForStreamError(sess *codexWebsocketSession, conn *websocket.Conn, reason string, err error) {
-	e.invalidateUpstreamConnWithOptions(sess, conn, reason, err, false, true)
-}
-
-func (e *CodexWebsocketsExecutor) invalidateUpstreamConnWithOptions(sess *codexWebsocketSession, conn *websocket.Conn, reason string, err error, notify, preserveTurn bool) {
+func (e *CodexWebsocketsExecutor) invalidateUpstreamConnWithNotify(sess *codexWebsocketSession, conn *websocket.Conn, reason string, err error, notify bool) {
 	if sess == nil || conn == nil {
 		return
 	}
@@ -1130,8 +1126,8 @@ func (e *CodexWebsocketsExecutor) invalidateUpstreamConnWithOptions(sess *codexW
 		}
 	}
 	if lifecycle != nil {
-		if owner, ok := lifecycle.(interface{ EndWebsocketTurn(context.Context, string) }); ok && (preserveTurn || cliproxyexecutor.IsUpstreamWebsocketTurnError(err)) {
-			// The active attempt must survive long enough to deliver its error.
+		if owner, ok := lifecycle.(interface{ EndWebsocketTurn(context.Context, string) }); ok && turnContext != nil && err != nil {
+			// The active turn's attempt must survive to deliver its result or error to the conductor and client.
 			owner.EndWebsocketTurn(turnContext, reason)
 		} else {
 			lifecycle.End(reason)
