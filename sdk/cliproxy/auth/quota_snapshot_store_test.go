@@ -2,11 +2,13 @@ package auth
 
 import (
 	"context"
+	"net/http"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/kvstore"
+	internallogging "github.com/router-for-me/CLIProxyAPI/v8/internal/logging"
 )
 
 func useLocalKVStore(t *testing.T) {
@@ -52,6 +54,34 @@ func TestSaveQuotaSnapshotLocked_ThrottlesPerCredential(t *testing.T) {
 	}
 	if (*writes)[2].Signals["Anthropic-Ratelimit-Unified-7d-Utilization"] != "0.5" {
 		t.Fatalf("third write = %+v, want the newer 0.5 snapshot", (*writes)[2])
+	}
+}
+
+func TestMarkResultSavesObservedQuotaSnapshot(t *testing.T) {
+	writes := captureQuotaSnapshotWrites(t)
+	m := NewManager(nil, nil, nil)
+	ctx := internallogging.WithResponseHeadersHolder(context.Background())
+	const signal = "Anthropic-Ratelimit-Unified-7d-Utilization"
+	internallogging.SetResponseHeaders(ctx, http.Header{signal: {"0.4"}})
+	credential := &Auth{ID: "claude-a.json", Provider: "claude", Status: StatusActive}
+	if _, errRegister := m.Register(ctx, credential); errRegister != nil {
+		t.Fatalf("Register() error = %v", errRegister)
+	}
+
+	result := Result{AuthID: credential.ID, Provider: credential.Provider, Model: "claude-sonnet", Success: true, SkipQuotaObservation: true}
+	m.MarkResult(ctx, result)
+	if len(*writes) != 0 {
+		t.Fatalf("writes with SkipQuotaObservation = %d, want 0", len(*writes))
+	}
+
+	result.SkipQuotaObservation = false
+	m.MarkResult(ctx, result)
+	if len(*writes) != 1 {
+		t.Fatalf("writes after observation = %d, want 1", len(*writes))
+	}
+	snapshot := (*writes)[0]
+	if snapshot.AuthID != credential.ID || snapshot.Signals[signal] != "0.4" || snapshot.ObservedAt.IsZero() {
+		t.Fatalf("snapshot = %+v, want the observed quota for %s", snapshot, credential.ID)
 	}
 }
 
