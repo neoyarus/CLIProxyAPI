@@ -184,3 +184,43 @@ func TestRestoreQuotaSnapshots_NoKVStoreIsANoop(t *testing.T) {
 		t.Fatalf("RestoreQuotaSnapshots() = %d, %v; want 0, nil without a KV store", restored, errRestore)
 	}
 }
+
+func TestUpdateKeepsQuotaSnapshotAcrossDisableAndEnable(t *testing.T) {
+	m := NewManager(nil, nil, nil)
+	ctx := context.Background()
+	observedAt := time.Date(2026, 12, 16, 9, 23, 0, 0, time.UTC)
+	const reset = "Anthropic-Ratelimit-Unified-7d-Reset"
+	if _, errRegister := m.Register(ctx, &Auth{ID: "claude-ar.json", Provider: "claude", Status: StatusActive, Quota: QuotaState{
+		ObservedAt: observedAt,
+		Signals:    map[string]string{reset: "1797584400"},
+	}}); errRegister != nil {
+		t.Fatalf("Register() error = %v", errRegister)
+	}
+
+	// A file reload carries no usage snapshot.
+	for _, step := range []struct {
+		name     string
+		disabled bool
+		status   Status
+	}{{"disable", true, StatusDisabled}, {"enable", false, StatusActive}} {
+		if _, errUpdate := m.Update(ctx, &Auth{ID: "claude-ar.json", Provider: "claude", Disabled: step.disabled, Status: step.status}); errUpdate != nil {
+			t.Fatalf("%s: Update() error = %v", step.name, errUpdate)
+		}
+		got, ok := m.GetByID("claude-ar.json")
+		if !ok || !got.Quota.ObservedAt.Equal(observedAt) || got.Quota.Signals[reset] != "1797584400" {
+			t.Fatalf("%s: quota = %+v, want the snapshot observed at %v", step.name, got.Quota, observedAt)
+		}
+	}
+
+	// A newer observation still wins over the kept one.
+	newer := observedAt.Add(time.Hour)
+	if _, errUpdate := m.Update(ctx, &Auth{ID: "claude-ar.json", Provider: "claude", Status: StatusActive, Quota: QuotaState{
+		ObservedAt: newer,
+		Signals:    map[string]string{reset: "1798189200"},
+	}}); errUpdate != nil {
+		t.Fatalf("Update() error = %v", errUpdate)
+	}
+	if got, _ := m.GetByID("claude-ar.json"); !got.Quota.ObservedAt.Equal(newer) || got.Quota.Signals[reset] != "1798189200" {
+		t.Fatalf("quota = %+v, want the newer snapshot", got.Quota)
+	}
+}
