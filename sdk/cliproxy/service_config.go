@@ -89,15 +89,8 @@ func normalizedRoutingRuntimeState(cfg *config.Config) routingRuntimeState {
 		return state
 	}
 
-	switch strings.ToLower(strings.TrimSpace(cfg.Routing.Strategy)) {
-	case "weighted-round-robin", "weightedroundrobin", "wrr":
-		state.strategy = "weighted-round-robin"
-	case "fill-first", "fillfirst", "ff":
-		state.strategy = "fill-first"
-	case "reset-drain", "resetdrain", "reset-first", "resetfirst", "rd":
-		state.strategy = "reset-drain"
-	case "reset-pace", "resetpace", "reset-drain-paced", "paced-reset-drain", "rp":
-		state.strategy = "reset-pace"
+	if strategy, ok := config.NormalizeRoutingStrategy(cfg.Routing.Strategy); ok {
+		state.strategy = strategy
 	}
 	state.sessionAffinity = cfg.Routing.SessionAffinity
 	if ttl := strings.TrimSpace(cfg.Routing.SessionAffinityTTL); ttl != "" {
