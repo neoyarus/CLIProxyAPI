@@ -319,21 +319,7 @@ func (h *Handler) PutForceModelPrefix(c *gin.Context) {
 }
 
 func normalizeRoutingStrategy(strategy string) (string, bool) {
-	normalized := strings.ToLower(strings.TrimSpace(strategy))
-	switch normalized {
-	case "", "round-robin", "roundrobin", "rr":
-		return "round-robin", true
-	case "weighted-round-robin", "weightedroundrobin", "wrr":
-		return "weighted-round-robin", true
-	case "fill-first", "fillfirst", "ff":
-		return "fill-first", true
-	case "reset-drain", "resetdrain", "reset-first", "resetfirst", "rd":
-		return "reset-drain", true
-	case "reset-pace", "resetpace", "reset-drain-paced", "paced-reset-drain", "rp":
-		return "reset-pace", true
-	default:
-		return "", false
-	}
+	return config.NormalizeRoutingStrategy(strategy)
 }
 
 // RoutingStrategy
