@@ -663,10 +663,7 @@ func (m *Manager) updateInternalLockedWithOptions(ctx context.Context, base, aut
 			if auth.LastError == nil && existing.LastError != nil {
 				auth.LastError = cloneError(existing.LastError)
 			}
-			observation := mergeQuotaObservation(auth.Quota, existing.Quota)
-			auth.Quota = existing.Quota.Clone()
-			auth.Quota.ObservedAt = observation.ObservedAt
-			auth.Quota.Signals = observation.Signals
+			copyCooldownFields(&auth.Quota, existing.Quota)
 			auth.cooldownRecordedSeq = existing.cooldownRecordedSeq
 			auth.forceCooldownUntil = existing.forceCooldownUntil
 			auth.quotaForceCooldownUntil = existing.quotaForceCooldownUntil
@@ -809,11 +806,8 @@ func (m *Manager) updateInternalLockedWithOptions(ctx context.Context, base, aut
 					auth.NextRetryAfter = auth.credentialRetryAfter
 				}
 			}
-			// Preserve cooldown fields; keep the newest observation snapshot.
-			observation := mergeQuotaObservation(auth.Quota, existing.Quota)
-			auth.Quota = existing.Quota.Clone()
-			auth.Quota.ObservedAt = observation.ObservedAt
-			auth.Quota.Signals = observation.Signals
+			// Preserve cooldown fields without overwriting passive observation snapshots.
+			copyCooldownFields(&auth.Quota, existing.Quota)
 			auth.cooldownRecordedSeq = existing.cooldownRecordedSeq
 			auth.forceCooldownUntil = existing.forceCooldownUntil
 			auth.quotaForceCooldownUntil = existing.quotaForceCooldownUntil
@@ -893,6 +887,13 @@ func (m *Manager) updateInternalLockedWithOptions(ctx context.Context, base, aut
 			}
 		}
 	}
+	if sameQuotaObservationAccount(existing, auth) {
+		observation := mergeQuotaObservation(existing.Quota.Clone(), auth.Quota)
+		if !observation.ObservedAt.IsZero() {
+			auth.Quota.ObservedAt = observation.ObservedAt
+			auth.Quota.Signals = observation.Signals
+		}
+	}
 	preserveAuthRecoveryWatermarks(auth, existing)
 	auth.UpdatedAt = now
 	cooldownStateChanged = m.migrateAuthAliasModelStatesLocked(auth, nil, now, false) || cooldownStateChanged
@@ -908,14 +909,6 @@ func (m *Manager) updateInternalLockedWithOptions(ctx context.Context, base, aut
 		}
 	} else if m.devinModelLevelCoolingEnabled() {
 		cooldownStateChanged = RescopeDevinCredentialQuotaForModelCooling(auth, now) || cooldownStateChanged
-	}
-	// The passive usage snapshot describes the account, not its routing state. A
-	// file reload carries none, so without this, disabling or re-enabling a
-	// credential would forget its usage and reset times until its next response.
-	if strings.EqualFold(existing.Provider, auth.Provider) {
-		observation := mergeQuotaObservation(auth.Quota, existing.Quota)
-		auth.Quota.ObservedAt = observation.ObservedAt
-		auth.Quota.Signals = observation.Signals
 	}
 	if existing.Metadata != nil && AntigravityAuthGrantFingerprint(existing) == AntigravityAuthGrantFingerprint(auth) {
 		if persistedHints, hasHints := existing.Metadata["antigravity_capability_hints"]; hasHints {
