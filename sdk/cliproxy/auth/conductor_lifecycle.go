@@ -910,14 +910,6 @@ func (m *Manager) updateInternalLockedWithOptions(ctx context.Context, base, aut
 	} else if m.devinModelLevelCoolingEnabled() {
 		cooldownStateChanged = RescopeDevinCredentialQuotaForModelCooling(auth, now) || cooldownStateChanged
 	}
-	// The passive usage snapshot describes the account, not its routing state. A
-	// file reload carries none, so without this, disabling or re-enabling a
-	// credential would forget its usage and reset times until its next response.
-	if strings.EqualFold(existing.Provider, auth.Provider) {
-		observation := mergeQuotaObservation(auth.Quota, existing.Quota)
-		auth.Quota.ObservedAt = observation.ObservedAt
-		auth.Quota.Signals = observation.Signals
-	}
 	if existing.Metadata != nil && AntigravityAuthGrantFingerprint(existing) == AntigravityAuthGrantFingerprint(auth) {
 		if persistedHints, hasHints := existing.Metadata["antigravity_capability_hints"]; hasHints {
 			if auth.Metadata == nil {
