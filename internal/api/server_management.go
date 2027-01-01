@@ -40,6 +40,7 @@ func (s *Server) registerManagementRoutes() {
 		mgmt.POST("/plugins/:id/quota", s.mgmt.FetchPluginQuota)
 		mgmt.DELETE("/plugins/:id/quota", s.mgmt.ResetPluginQuota)
 		mgmt.POST("/plugins/:id/quota/reset", s.mgmt.ResetPluginQuota)
+		s.registerLegacyManagementCompatRoutes(mgmt)
 	}
 	if s.pluginHost != nil {
 		s.pluginHost.UpdateReservedManagementRoutes(s.reservedManagementRouteKeys())
