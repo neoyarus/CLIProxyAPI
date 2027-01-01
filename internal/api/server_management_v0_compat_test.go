@@ -21,6 +21,10 @@ func TestLegacyManagementCompatRoutesForT3Code(t *testing.T) {
 		// An empty body reaches the handler, which rejects it as a bad request.
 		{"api-call", "POST", "/v0/management/api-call", "local-test", "{}", 400},
 		{"api-call wrong key", "POST", "/v0/management/api-call", "wrong", "{}", 401},
+		{"auth-files models", "GET", "/v0/management/auth-files/models?name=claude.json", "local-test", "", 200},
+		{"auth-files models wrong key", "GET", "/v0/management/auth-files/models?name=claude.json", "wrong", "", 401},
+		{"reset-quota", "POST", "/v0/management/reset-quota", "local-test", "{}", 400},
+		{"reset-quota wrong key", "POST", "/v0/management/reset-quota", "wrong", "{}", 401},
 		{"other retired route", "GET", "/v0/management/config", "local-test", "", 404},
 		{"retired auth-files write", "DELETE", "/v0/management/auth-files", "local-test", "", 404},
 	} {

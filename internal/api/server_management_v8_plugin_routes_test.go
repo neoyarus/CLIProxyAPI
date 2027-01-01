@@ -97,8 +97,10 @@ func TestV0OnlyServesPluginRoutes(t *testing.T) {
 		"GET /v0/management/plugin-store":              true,
 		"POST /v0/management/plugin-store/:id/install": true,
 		// Kept in the fork for T3 Code (server_management_v0_compat.go).
-		"GET /v0/management/auth-files": true,
-		"POST /v0/management/api-call":  true,
+		"GET /v0/management/auth-files":        true,
+		"GET /v0/management/auth-files/models": true,
+		"POST /v0/management/api-call":         true,
+		"POST /v0/management/reset-quota":      true,
 	}
 	for _, route := range s.engine.Routes() {
 		if strings.HasPrefix(route.Path, "/v0/") {
